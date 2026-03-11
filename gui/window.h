@@ -22,8 +22,9 @@
  * The single top-level Win32 window that hosts:
  *   - Menu bar
  *   - Toolbar (New File / New Folder / Rename / Delete / Search)
- *   - Splitter: left = FolderTreeView, right = FileListView
- *   - B+ Tree Visualizer panel (docked at bottom)
+ *   - Tab Control with two tabs:
+ *     * "File Explorer": Splitter with FolderTreeView (left) and FileListView (right)
+ *     * "Tree Visualization": Full-screen B+ Tree Visualizer
  *   - Status bar
  *
  * It owns the FileIndex, FileManager, SearchEngine and Visualizer.
@@ -41,11 +42,17 @@ private:
     HWND        hwnd_       = nullptr;
     HWND        toolbar_    = nullptr;
     HWND        statusBar_  = nullptr;
+    HWND        tabCtrl_    = nullptr; // Tab control for switching views
     HWND        folderTree_ = nullptr;
     HWND        fileList_   = nullptr;
     HWND        searchEdit_ = nullptr; // search box embedded in toolbar
     HINSTANCE   hInst_      = nullptr;
     HIMAGELIST  imgListSmall_ = nullptr;
+
+    // Tab indices
+    static constexpr int TAB_FILE_EXPLORER = 0;
+    static constexpr int TAB_TREE_VIS       = 1;
+    int         activeTab_  = TAB_FILE_EXPLORER;
 
     std::unique_ptr<Visualizer>    visualizer_;
     std::unique_ptr<FileIndex>     fileIndex_;
@@ -92,7 +99,7 @@ private:
     // Layout constants
     static constexpr int TOOLBAR_H     = 40;
     static constexpr int STATUS_H      = 24;
-    static constexpr int VIS_PANEL_H   = 260;
+    static constexpr int TAB_CTRL_H    = 28;
     static constexpr int TREE_W_FRAC   = 25; // 25% of client width
 
     // Window class name
@@ -108,6 +115,7 @@ private:
     void createMenu();
     void createToolbar();
     void createStatusBar();
+    void createTabControl();
     void createFolderTree();
     void createFileList();
     void initFileIndex();

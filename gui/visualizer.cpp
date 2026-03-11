@@ -1,6 +1,7 @@
 #include "visualizer.h"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <sstream>
 
@@ -151,49 +152,131 @@ void Visualizer::buildLevels() {
 void Visualizer::layoutNodes() {
     if (nodes_.empty()) return;
 
-    // Simple hierarchical layout: BFS assigns level + horizontal position
-    // We store x/y in each node's rect.
+    // Improved hierarchical layout algorithm:
+    // 1. Build tree structure with parent-child relationships
+    // 2. Calculate width needed for each subtree
+    // 3. Position nodes based on tree width and level depth
+    // 4. Center parents over their children
 
-    // First pass: assign levels
+    // First pass: assign levels and build parent map
     std::vector<int> nodeLevels(nodes_.size(), -1);
+    std::vector<int> parents(nodes_.size(), -1);
     std::vector<int> queue = rootIndices_;
-    int lv = 0;
+    int maxLevel = 0;
+    
     while (!queue.empty()) {
         std::vector<int> next;
-        for (int idx : queue) {
-            if (idx < 0 || idx >= (int)nodes_.size()) continue;
-            if (nodeLevels[idx] != -1) continue;
-            nodeLevels[idx] = lv;
-            for (auto* cp : nodes_[idx].childPtrs) {
+        for (int parentIdx : queue) {
+            if (parentIdx < 0 || parentIdx >= (int)nodes_.size()) continue;
+            if (nodeLevels[parentIdx] != -1) continue;
+            
+            int level = 0;
+            if (parentIdx != 0 || rootIndices_.size() == 0) {
+                // Find parent level
+                for (int p : parents) {
+                    if (p == parentIdx && parents[parentIdx] >= 0) {
+                        level = nodeLevels[parents[parentIdx]] + 1;
+                        break;
+                    }
+                }
+            }
+            nodeLevels[parentIdx] = level;
+            if (level > maxLevel) maxLevel = level;
+            
+            // Add children to queue
+            for (auto* cp : nodes_[parentIdx].childPtrs) {
                 for (int ci = 0; ci < (int)nodes_.size(); ++ci) {
-                    if (&nodes_[ci] == cp) { next.push_back(ci); break; }
+                    if (&nodes_[ci] == cp) {
+                        parents[ci] = parentIdx;
+                        next.push_back(ci);
+                        break;
+                    }
                 }
             }
         }
-        ++lv;
         queue = next;
     }
 
-    int maxLevel = 0;
-    for (int l : nodeLevels) if (l > maxLevel) maxLevel = l;
+    // Calculate subtree widths using post-order traversal
+    std::vector<int> subtreeWidths(nodes_.size(), NODE_W);
+    
+    std::function<int(int)> calcSubtreeWidth = [&](int idx) -> int {
+        if (idx < 0 || idx >= (int)nodes_.size()) return NODE_W;
+        if (nodes_[idx].childPtrs.empty()) {
+            subtreeWidths[idx] = NODE_W;
+            return NODE_W;
+        }
+        
+        int totalWidth = 0;
+        for (auto* cp : nodes_[idx].childPtrs) {
+            for (int ci = 0; ci < (int)nodes_.size(); ++ci) {
+                if (&nodes_[ci] == cp && ci >= 0) {
+                    totalWidth += calcSubtreeWidth(ci) + NODE_GAP_X * 3;
+                    break;
+                }
+            }
+        }
+        subtreeWidths[idx] = std::max(NODE_W, totalWidth);
+        return subtreeWidths[idx];
+    };
+    
+    for (int root : rootIndices_) {
+        if (root >= 0 && root < (int)nodes_.size()) {
+            calcSubtreeWidth(root);
+        }
+    }
 
     // Group nodes by level
     std::vector<std::vector<int>> byLevel(maxLevel + 1);
-    for (int i = 0; i < (int)nodes_.size(); ++i)
-        if (nodeLevels[i] >= 0) byLevel[nodeLevels[i]].push_back(i);
+    for (int i = 0; i < (int)nodes_.size(); ++i) {
+        if (nodeLevels[i] >= 0 && nodeLevels[i] <= maxLevel) {
+            byLevel[nodeLevels[i]].push_back(i);
+        }
+    }
 
-    // Assign rects bottom-up, centering parents over children
-    int startY = TOP_BAR_H + 20;
-    for (int l = 0; l <= maxLevel; ++l) {
-        auto& row = byLevel[l];
-        int totalW = (int)row.size() * NODE_W + ((int)row.size() - 1) * NODE_GAP_X;
-        int startX = 20;
-        for (int j = 0; j < (int)row.size(); ++j) {
-            int idx = row[j];
-            int x   = startX + j * (NODE_W + NODE_GAP_X);
-            int y   = startY + l * (NODE_H + LEVEL_GAP_Y);
-            nodes_[idx].rect = { x, y, x + NODE_W, y + NODE_H };
-            (void)totalW;
+    // Calculate total width needed for top level
+    int totalRootWidth = 0;
+    for (int root : rootIndices_) {
+        if (root >= 0 && root < (int)nodes_.size()) {
+            totalRootWidth += subtreeWidths[root] + NODE_GAP_X * 4;
+        }
+    }
+
+    // Position nodes using a recursive function
+    int startY = TOP_BAR_H + 40;
+    int levelHeight = NODE_H + LEVEL_GAP_Y;
+    
+    std::function<void(int, int, int)> positionNode = [&](int idx, int left, int right) {
+        if (idx < 0 || idx >= (int)nodes_.size()) return;
+        
+        int level = nodeLevels[idx];
+        int y = startY + level * levelHeight;
+        int x = left + (right - left - NODE_W) / 2; // center
+        nodes_[idx].rect = { x, y, x + NODE_W, y + NODE_H };
+        
+        // Position children
+        if (!nodes_[idx].childPtrs.empty()) {
+            int childLeft = left;
+            for (auto* cp : nodes_[idx].childPtrs) {
+                for (int ci = 0; ci < (int)nodes_.size(); ++ci) {
+                    if (&nodes_[ci] == cp && ci >= 0) {
+                        int childWidth = subtreeWidths[ci];
+                        positionNode(ci, childLeft, childLeft + childWidth);
+                        childLeft += childWidth + NODE_GAP_X * 3;
+                        break;
+                    }
+                }
+            }
+        }
+    };
+
+    // Position from roots
+    int currentX = 60;
+    for (int root : rootIndices_) {
+        if (root >= 0 && root < (int)nodes_.size()) {
+            int subtreeW = subtreeWidths[root];
+            positionNode(root, currentX, currentX + subtreeW);
+            currentX += subtreeW + NODE_GAP_X * 4;
         }
     }
 }
@@ -367,15 +450,30 @@ void Visualizer::drawNode(HDC dc, const NodeDraw& n, const RECT& r) {
 
     roundRect(dc, r, 8, 8, fill, border);
 
-    // Draw keys as vertical slices
+    // Draw node label (leaf or internal)
+    if (n.isLeaf) {
+        HFONT hSmallFont = CreateFontW(10, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                                        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                        DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        HFONT oldFont = (HFONT)SelectObject(dc, hSmallFont);
+        SetTextColor(dc, RGB(150, 200, 100));
+        SetBkMode(dc, TRANSPARENT);
+        RECT labelRc = { r.left + 4, r.top + 2, r.right - 4, r.top + 12 };
+        DrawTextW(dc, L"LEAF", -1, &labelRc, DT_LEFT | DT_SINGLELINE);
+        SelectObject(dc, oldFont);
+        DeleteObject(hSmallFont);
+    }
+
+    // Draw keys
     if (n.numKeys > 0) {
         int sliceW = NODE_W / (n.numKeys + 1);
         // Draw dividers
-        HPEN divPen = CreatePen(PS_SOLID, 1, border);
+        HPEN divPen = CreatePen(PS_SOLID, 1, RGB(80, 100, 150));
         SelectObject(dc, divPen);
         for (int i = 1; i <= n.numKeys; ++i) {
             int x = r.left + i * sliceW;
-            MoveToEx(dc, x, r.top + 4, nullptr);
+            MoveToEx(dc, x, r.top + 12, nullptr);
             LineTo(dc, x, r.bottom - 4);
         }
         DeleteObject(divPen);
@@ -383,15 +481,15 @@ void Visualizer::drawNode(HDC dc, const NodeDraw& n, const RECT& r) {
         // Draw key text
         SetTextColor(dc, CLR_TEXT);
         SetBkMode(dc, TRANSPARENT);
-        HFONT hFont = CreateFontW(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        HFONT hFont = CreateFontW(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                    CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                    DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
         HFONT oldFont = (HFONT)SelectObject(dc, hFont);
 
         for (int i = 0; i < n.numKeys && i < (int)n.keyStrings.size(); ++i) {
-            RECT kr = { r.left + i * sliceW, r.top,
-                        r.left + (i+1) * sliceW, r.bottom };
+            RECT kr = { r.left + i * sliceW + 2, r.top + 14,
+                        r.left + (i+1) * sliceW - 2, r.bottom - 2 };
             DrawTextW(dc, n.keyStrings[i].c_str(), -1, &kr,
                       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
@@ -401,7 +499,7 @@ void Visualizer::drawNode(HDC dc, const NodeDraw& n, const RECT& r) {
     } else {
         SetTextColor(dc, RGB(100,110,140));
         SetBkMode(dc, TRANSPARENT);
-        RECT tr = r;
+        RECT tr = { r.left + 4, r.top + 14, r.right - 4, r.bottom - 2 };
         DrawTextW(dc, L"(empty)", -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 

@@ -273,14 +273,12 @@ void AppWindow::createControls() {
     createMenu();
     createToolbar();
     createStatusBar();
+    createTabControl();
     createFolderTree();
     createFileList();
 
-    RECT rc = {};
-    GetClientRect(hwnd_, &rc);
-    int visY = rc.bottom - VIS_PANEL_H - STATUS_H;
-    if (visY < TOOLBAR_H + 10) visY = TOOLBAR_H + 10;
-    visualizer_->create(hwnd_, 0, visY, rc.right, VIS_PANEL_H, hInst_);
+    // Create visualizer as child of tab control (will be repositioned)
+    visualizer_->create(hwnd_, 0, 0, 640, 480, hInst_);
 
     doLayout();
     initFileIndex();
@@ -368,6 +366,22 @@ void AppWindow::createStatusBar() {
     SendMessageW(statusBar_, SB_SETPARTS, 4, (LPARAM)parts);
 }
 
+void AppWindow::createTabControl() {
+    tabCtrl_ = CreateWindowExW(0, WC_TABCONTROLW, nullptr,
+        WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+        0, 0, 0, 0, hwnd_, (HMENU)(UINT_PTR)3, hInst_, nullptr);
+    
+    // Add tabs
+    TCITEMW tci = {};
+    tci.mask = TCIF_TEXT;
+    
+    tci.pszText = const_cast<wchar_t*>(L"File Explorer");
+    SendMessageW(tabCtrl_, TCM_INSERTITEM, 0, (LPARAM)&tci);
+    
+    tci.pszText = const_cast<wchar_t*>(L"Tree Visualization");
+    SendMessageW(tabCtrl_, TCM_INSERTITEM, 1, (LPARAM)&tci);
+}
+
 void AppWindow::createFolderTree() {
     folderTree_ = CreateWindowExW(WS_EX_CLIENTEDGE, WC_TREEVIEWW, nullptr,
         WS_CHILD | WS_VISIBLE |
@@ -430,25 +444,34 @@ void AppWindow::doLayout() {
     int sbH = STATUS_H;
     if (statusBar_) MoveWindow(statusBar_, 0, H - sbH, W, sbH, TRUE);
 
-    // Visualizer
-    int visH = VIS_PANEL_H;
-    int visY = H - sbH - visH;
-    if (visY < tbH + 4) visY = tbH + 4;
-    if (visualizer_ && visualizer_->hwnd())
-        visualizer_->resize(0, visY, W, visH);
+    // Tab control - between toolbar and status bar
+    int tabY = tbH;
+    int tabH = H - tbH - sbH;
+    if (tabCtrl_) MoveWindow(tabCtrl_, 0, tabY, W, tabH, TRUE);
 
-    // Tree + list
+    // Get tab client area (we need to account for tab header)
+    RECT tabClientRc = {};
+    GetClientRect(tabCtrl_, &tabClientRc);
+    SendMessageW(tabCtrl_, TCM_ADJUSTRECT, FALSE, (LPARAM)&tabClientRc);
+    
+    int contentY = tabY + (tabClientRc.top - 0);  // offset from tab rect
+    int contentH = (tabClientRc.bottom - tabClientRc.top);
+    int contentX = 0;
+    int contentW = W;
+
+    // Position tree + list (visible when on File Explorer tab)
     int treeW = W * TREE_W_FRAC / 100;
     if (treeW < 80) treeW = 80;
     int listX = treeW + 2;
     int listW = W - listX;
     if (listW < 50) listW = 50;
-    int paneY = tbH;
-    int paneH = visY - paneY;
-    if (paneH < 20) paneH = 20;
 
-    if (folderTree_) MoveWindow(folderTree_, 0,     paneY, treeW, paneH, TRUE);
-    if (fileList_)   MoveWindow(fileList_,   listX, paneY, listW, paneH, TRUE);
+    if (folderTree_) MoveWindow(folderTree_, contentX, contentY, treeW, contentH, TRUE);
+    if (fileList_)   MoveWindow(fileList_, listX, contentY, listW, contentH, TRUE);
+
+    // Position visualizer (visible when on Tree Visualization tab)
+    if (visualizer_ && visualizer_->hwnd())
+        visualizer_->resize(contentX, contentY, contentW, contentH);
 
     // Extend search box to remaining toolbar width
     if (searchEdit_ && toolbar_) {
@@ -1128,6 +1151,27 @@ LRESULT AppWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NOTIFY: {
         NMHDR* nm = reinterpret_cast<NMHDR*>(lp);
         if (!nm) return 0;
+
+        // Tab control
+        if (nm->hwndFrom == tabCtrl_ && nm->code == TCN_SELCHANGE) {
+            int newTab = static_cast<int>(SendMessageW(tabCtrl_, TCM_GETCURSEL, 0, 0));
+            activeTab_ = newTab;
+            
+            // Show/hide controls based on active tab
+            BOOL showFileExplorer = (activeTab_ == TAB_FILE_EXPLORER) ? TRUE : FALSE;
+            BOOL showVisualizer   = (activeTab_ == TAB_TREE_VIS) ? TRUE : FALSE;
+            
+            ShowWindow(folderTree_, showFileExplorer ? SW_SHOW : SW_HIDE);
+            ShowWindow(fileList_,   showFileExplorer ? SW_SHOW : SW_HIDE);
+            if (visualizer_ && visualizer_->hwnd())
+                ShowWindow(visualizer_->hwnd(), showVisualizer ? SW_SHOW : SW_HIDE);
+            
+            // Refresh visualizer if switching to that tab
+            if (activeTab_ == TAB_TREE_VIS) {
+                refreshVisualizer();
+            }
+            return 0;
+        }
 
         if (nm->hwndFrom == folderTree_) {
             if (nm->code == TVN_ITEMEXPANDINGW) {
