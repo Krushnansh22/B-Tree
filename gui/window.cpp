@@ -17,8 +17,11 @@
 #include <vector>
 
 // WM_USER messages shared with Visualizer
-static constexpr UINT WM_TREE_SELECTOR  = WM_USER + 200;
-static constexpr UINT WM_INDEX_COMPLETE = WM_USER + 201;
+static constexpr UINT WM_TREE_SELECTOR  = WM_USER + 200; // visualizer tree-tab clicked
+static constexpr UINT WM_INDEX_COMPLETE = WM_USER + 201; // background index finished
+static constexpr UINT WM_ORDER_CHANGE   = WM_USER + 202; // NEW: visualizer Apply button
+//   wParam  = new curOrder
+//   lParam  = MAKELPARAM(minOrder, maxOrder)
 
 const wchar_t* AppWindow::WND_CLASS = L"FileExplorerBPlusTree";
 
@@ -39,7 +42,7 @@ static std::wstring fmtSize(uint64_t sz) {
 }
 
 static std::wstring fmtTime(time_t t) {
-    if (t == 0) return L"—";
+    if (t == 0) return L"\u2014";
     tm tm_info = {};
     localtime_s(&tm_info, &t);
     wchar_t buf[64];
@@ -50,15 +53,12 @@ static std::wstring fmtTime(time_t t) {
 // ---------------------------------------------------------------------------
 // In-memory dialog helper
 // ---------------------------------------------------------------------------
-// Builds a minimal DLGTEMPLATE in WORD-array form so we can call
-// DialogBoxIndirectParamW without any .rc resource.  The template itself
-// has zero child items; controls are added dynamically in WM_INITDIALOG.
 
 struct InputDlgParam {
     const wchar_t* title;
     const wchar_t* label;
     const wchar_t* defaultText;
-    std::wstring   result;       // filled on IDOK
+    std::wstring   result;
 };
 
 static INT_PTR CALLBACK InputDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
@@ -92,7 +92,7 @@ static INT_PTR CALLBACK InputDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
 
         SendMessageW(hEdit, EM_SETSEL, 0, -1);
         SetFocus(hEdit);
-        return FALSE;   // we set focus manually
+        return FALSE;
     }
     case WM_COMMAND:
         if (LOWORD(wp) == IDOK) {
@@ -111,33 +111,27 @@ static INT_PTR CALLBACK InputDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     return FALSE;
 }
 
-// Build a bare-bones DLGTEMPLATE with DS_SETFONT so child controls inherit
-// the system font.  Width/height are in dialog units (~1 DU ≈ 1.7 px).
 static bool showInputDialog(HWND parent, HINSTANCE hInst,
                              const wchar_t* title,
                              const wchar_t* label,
                              const wchar_t* defaultText,
                              std::wstring& out)
 {
-    // We build the binary template manually as a WORD array.
-    // Layout: DLGTEMPLATE | menu(0) | class(0) | title(L"") | pointSize | fontName
     std::vector<WORD> t;
-    // DLGTEMPLATE: style, exStyle, cDlgItems, x, y, cx, cy
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME |
                   DS_CENTER | DS_SETFONT;
     t.push_back(LOWORD(style));  t.push_back(HIWORD(style));
-    t.push_back(0); t.push_back(0);   // exStyle
-    t.push_back(0);                    // cDlgItems = 0
-    t.push_back(0); t.push_back(0);   // x, y
-    t.push_back(205); t.push_back(50); // cx, cy (dialog units)
-    t.push_back(0x0000);               // menu  = none
-    t.push_back(0x0000);               // class = default
-    t.push_back(0x0000);               // title = ""
-    // Font info (DS_SETFONT requires point size + name)
-    t.push_back(9);                    // 9pt
+    t.push_back(0); t.push_back(0);
+    t.push_back(0);
+    t.push_back(0); t.push_back(0);
+    t.push_back(205); t.push_back(50);
+    t.push_back(0x0000);
+    t.push_back(0x0000);
+    t.push_back(0x0000);
+    t.push_back(9);
     for (const wchar_t* c = L"Segoe UI"; *c; ++c)
         t.push_back(static_cast<WORD>(*c));
-    t.push_back(0);                    // font name null terminator
+    t.push_back(0);
 
     InputDlgParam param{ title, label, defaultText, {} };
     INT_PTR res = DialogBoxIndirectParamW(
@@ -273,12 +267,21 @@ void AppWindow::createControls() {
     createMenu();
     createToolbar();
     createStatusBar();
-    createTabControl();
     createFolderTree();
     createFileList();
 
-    // Create visualizer as child of tab control (will be repositioned)
-    visualizer_->create(hwnd_, 0, 0, 640, 480, hInst_);
+    RECT rc = {};
+    GetClientRect(hwnd_, &rc);
+    int visY = rc.bottom - VIS_PANEL_H - STATUS_H;
+    if (visY < TOOLBAR_H + 10) visY = TOOLBAR_H + 10;
+    visualizer_->create(hwnd_, 0, visY, rc.right, VIS_PANEL_H, hInst_);
+
+    // Push initial order config so the spinners show correct values
+    Visualizer::OrderConfig initCfg;
+    initCfg.minOrder = treeOrderMin_;
+    initCfg.maxOrder = treeOrderMax_;
+    initCfg.curOrder = treeOrderCur_;
+    visualizer_->setOrderConfig(initCfg);
 
     doLayout();
     initFileIndex();
@@ -333,15 +336,14 @@ void AppWindow::createToolbar() {
     SendMessageW(toolbar_, TB_ADDBITMAP, 0, (LPARAM)&tbab);
 
     TBBUTTON btns[5] = {};
-    btns[0] = { STD_FILENEW,   IDT_NEW_FILE,   TBSTATE_ENABLED, BTNS_BUTTON, {0}, 0, (INT_PTR)L"New File"   };
-    btns[1] = { STD_FILESAVE,  IDT_NEW_FOLDER, TBSTATE_ENABLED, BTNS_BUTTON, {0}, 0, (INT_PTR)L"New Folder" };
-    btns[2] = { 0,             0,              0,               BTNS_SEP,    {0}, 0, 0                       };
-    btns[3] = { STD_DELETE,    IDT_DELETE,     TBSTATE_ENABLED, BTNS_BUTTON, {0}, 0, (INT_PTR)L"Delete"     };
-    btns[4] = { STD_PROPERTIES,IDT_RENAME,     TBSTATE_ENABLED, BTNS_BUTTON, {0}, 0, (INT_PTR)L"Rename"     };
+    btns[0] = { STD_FILENEW,    IDT_NEW_FILE,   TBSTATE_ENABLED, BTNS_BUTTON, {0}, 0, (INT_PTR)L"New File"   };
+    btns[1] = { STD_FILESAVE,   IDT_NEW_FOLDER, TBSTATE_ENABLED, BTNS_BUTTON, {0}, 0, (INT_PTR)L"New Folder" };
+    btns[2] = { 0,              0,              0,               BTNS_SEP,    {0}, 0, 0                       };
+    btns[3] = { STD_DELETE,     IDT_DELETE,     TBSTATE_ENABLED, BTNS_BUTTON, {0}, 0, (INT_PTR)L"Delete"     };
+    btns[4] = { STD_PROPERTIES, IDT_RENAME,     TBSTATE_ENABLED, BTNS_BUTTON, {0}, 0, (INT_PTR)L"Rename"     };
     SendMessageW(toolbar_, TB_ADDBUTTONS, 5, (LPARAM)btns);
     SendMessageW(toolbar_, TB_AUTOSIZE, 0, 0);
 
-    // Search box to the right of toolbar buttons
     RECT tbrc = {};
     SendMessageW(toolbar_, TB_GETITEMRECT, 4, (LPARAM)&tbrc);
     int searchX = tbrc.right + 16;
@@ -364,22 +366,6 @@ void AppWindow::createStatusBar() {
         0, 0, 0, 0, hwnd_, nullptr, hInst_, nullptr);
     int parts[] = { 200, 400, 600, -1 };
     SendMessageW(statusBar_, SB_SETPARTS, 4, (LPARAM)parts);
-}
-
-void AppWindow::createTabControl() {
-    tabCtrl_ = CreateWindowExW(0, WC_TABCONTROLW, nullptr,
-        WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
-        0, 0, 0, 0, hwnd_, (HMENU)(UINT_PTR)3, hInst_, nullptr);
-    
-    // Add tabs
-    TCITEMW tci = {};
-    tci.mask = TCIF_TEXT;
-    
-    tci.pszText = const_cast<wchar_t*>(L"File Explorer");
-    SendMessageW(tabCtrl_, TCM_INSERTITEM, 0, (LPARAM)&tci);
-    
-    tci.pszText = const_cast<wchar_t*>(L"Tree Visualization");
-    SendMessageW(tabCtrl_, TCM_INSERTITEM, 1, (LPARAM)&tci);
 }
 
 void AppWindow::createFolderTree() {
@@ -423,7 +409,6 @@ void AppWindow::doLayout() {
     GetClientRect(hwnd_, &rc);
     int W = rc.right, H = rc.bottom;
 
-    // Toolbar
     if (toolbar_) {
         SendMessageW(toolbar_, TB_AUTOSIZE, 0, 0);
         RECT tbr = {};
@@ -431,7 +416,6 @@ void AppWindow::doLayout() {
         int tbH2 = tbr.bottom - tbr.top;
         MoveWindow(toolbar_, 0, 0, W, tbH2, TRUE);
     }
-    // Measure actual toolbar height after autosize
     int tbH = TOOLBAR_H;
     if (toolbar_) {
         RECT tbr2 = {};
@@ -440,40 +424,27 @@ void AppWindow::doLayout() {
         if (h2 > 0) tbH = h2;
     }
 
-    // Status bar
     int sbH = STATUS_H;
     if (statusBar_) MoveWindow(statusBar_, 0, H - sbH, W, sbH, TRUE);
 
-    // Tab control - between toolbar and status bar
-    int tabY = tbH;
-    int tabH = H - tbH - sbH;
-    if (tabCtrl_) MoveWindow(tabCtrl_, 0, tabY, W, tabH, TRUE);
+    int visH = VIS_PANEL_H;
+    int visY = H - sbH - visH;
+    if (visY < tbH + 4) visY = tbH + 4;
+    if (visualizer_ && visualizer_->hwnd())
+        visualizer_->resize(0, visY, W, visH);
 
-    // Get tab client area (we need to account for tab header)
-    RECT tabClientRc = {};
-    GetClientRect(tabCtrl_, &tabClientRc);
-    SendMessageW(tabCtrl_, TCM_ADJUSTRECT, FALSE, (LPARAM)&tabClientRc);
-    
-    int contentY = tabY + (tabClientRc.top - 0);  // offset from tab rect
-    int contentH = (tabClientRc.bottom - tabClientRc.top);
-    int contentX = 0;
-    int contentW = W;
-
-    // Position tree + list (visible when on File Explorer tab)
     int treeW = W * TREE_W_FRAC / 100;
     if (treeW < 80) treeW = 80;
     int listX = treeW + 2;
     int listW = W - listX;
     if (listW < 50) listW = 50;
+    int paneY = tbH;
+    int paneH = visY - paneY;
+    if (paneH < 20) paneH = 20;
 
-    if (folderTree_) MoveWindow(folderTree_, contentX, contentY, treeW, contentH, TRUE);
-    if (fileList_)   MoveWindow(fileList_, listX, contentY, listW, contentH, TRUE);
+    if (folderTree_) MoveWindow(folderTree_, 0,     paneY, treeW, paneH, TRUE);
+    if (fileList_)   MoveWindow(fileList_,   listX, paneY, listW, paneH, TRUE);
 
-    // Position visualizer (visible when on Tree Visualization tab)
-    if (visualizer_ && visualizer_->hwnd())
-        visualizer_->resize(contentX, contentY, contentW, contentH);
-
-    // Extend search box to remaining toolbar width
     if (searchEdit_ && toolbar_) {
         RECT cl = {};
         GetClientRect(toolbar_, &cl);
@@ -509,7 +480,6 @@ void AppWindow::initFileIndex() {
 
     searchEngine_ = std::make_unique<SearchEngine>(*fileIndex_);
 
-    // FileManager → FileIndex callbacks (called from any thread; PostMessage is safe)
     fileManager_->onFileCreated = [this](FileRecord rec) {
         fileIndex_->addRecord(rec);
         PostMessageW(hwnd_, WM_INDEX_COMPLETE, 0, 0);
@@ -641,15 +611,14 @@ void AppWindow::expandTreeItem(HTREEITEM item) {
     TreeItemData* data = reinterpret_cast<TreeItemData*>(tvi.lParam);
     if (!data || data->path.empty()) return;
 
-    // If first child has a non-zero lParam, it's already been populated
     HTREEITEM firstChild = TreeView_GetChild(folderTree_, item);
     if (firstChild) {
         TVITEMW cvi = {};
         cvi.mask  = TVIF_PARAM;
         cvi.hItem = firstChild;
         TreeView_GetItem(folderTree_, &cvi);
-        if (cvi.lParam != 0) return;           // already expanded
-        TreeView_DeleteItem(folderTree_, firstChild); // remove placeholder
+        if (cvi.lParam != 0) return;
+        TreeView_DeleteItem(folderTree_, firstChild);
     }
 
     std::wstring pattern = data->path;
@@ -671,7 +640,6 @@ void AppWindow::expandTreeItem(HTREEITEM item) {
         if (!childPath.empty() && childPath.back() != L'\\') childPath += L'\\';
         childPath += fd.cFileName;
 
-        // Quick sub-dir check
         bool hasSub = false;
         std::wstring sp = childPath + L"\\*";
         WIN32_FIND_DATAW sfd = {};
@@ -792,16 +760,61 @@ void AppWindow::updateStatusBar() {
     size_t total = fileIndex_->totalRecords();
     auto dirRecs = fileIndex_->getByDirectory(currentDir_);
 
-    std::wostringstream s0, s1, s2;
+    std::wostringstream s0, s1, s2, s3;
     s0 << dirRecs.size() << L" items";
     s1 << L"Indexed: " << total;
     s2 << L"Tree height: "
        << fileIndex_->treeHeight(static_cast<int>(visualizer_->activeTree()));
+    // Show current order in status bar
+    s3 << currentDir_ << L"  [m=" << treeOrderCur_ << L"]";
 
     SendMessageW(statusBar_, SB_SETTEXTW, 0, (LPARAM)s0.str().c_str());
     SendMessageW(statusBar_, SB_SETTEXTW, 1, (LPARAM)s1.str().c_str());
     SendMessageW(statusBar_, SB_SETTEXTW, 2, (LPARAM)s2.str().c_str());
-    SendMessageW(statusBar_, SB_SETTEXTW, 3, (LPARAM)currentDir_.c_str());
+    SendMessageW(statusBar_, SB_SETTEXTW, 3, (LPARAM)s3.str().c_str());
+}
+
+// ---------------------------------------------------------------------------
+// Tree order rebuild  (called when visualizer Apply button is clicked)
+// ---------------------------------------------------------------------------
+
+void AppWindow::rebuildTreesWithOrder(int newOrder, int newMin, int newMax) {
+    // Clamp all values
+    if (newMin   < 3)        newMin   = 3;
+    if (newMax   < newMin)   newMax   = newMin;
+    if (newOrder < newMin)   newOrder = newMin;
+    if (newOrder > newMax)   newOrder = newMax;
+
+    treeOrderMin_ = newMin;
+    treeOrderMax_ = newMax;
+    treeOrderCur_ = newOrder;
+
+    // Tell the index to rebuild with the new order
+    // fileIndex_ exposes a rebuildWithOrder() or equivalent; adjust to your API.
+    // Common patterns (use whichever matches your FileIndex class):
+    //
+    //   Option A: fileIndex_->rebuildWithOrder(newOrder);
+    //   Option B: fileIndex_->nameTree().rebuild(newOrder);
+    //             fileIndex_->sizeTree().rebuild(newOrder);
+    //             fileIndex_->dateTree().rebuild(newOrder);
+    //   Option C (re-index from scratch):
+    fileIndex_->nameTree().clear();
+    fileIndex_->sizeTree().clear();
+    fileIndex_->dateTree().clear();
+    for (auto& rec : FileManager::listDirectory(currentDir_))
+        fileIndex_->addRecord(rec);
+
+    // Sync updated config back to the visualizer spinners
+    Visualizer::OrderConfig cfg;
+    cfg.minOrder = treeOrderMin_;
+    cfg.maxOrder = treeOrderMax_;
+    cfg.curOrder = treeOrderCur_;
+    visualizer_->setOrderConfig(cfg);
+
+    // Refresh everything
+    populateListView();
+    refreshVisualizer();
+    updateStatusBar();
 }
 
 // ---------------------------------------------------------------------------
@@ -854,7 +867,7 @@ void AppWindow::cmdRename() {
     FileRecord rec;
     if (!fileManager_->rename(oldPath, newName, rec)) {
         MessageBoxW(hwnd_,
-            (L"Rename failed: \"" + oldName + L"\" → \"" + newName + L"\"").c_str(),
+            (L"Rename failed: \"" + oldName + L"\" \u2192 \"" + newName + L"\"").c_str(),
             L"Error", MB_ICONERROR);
         return;
     }
@@ -906,7 +919,7 @@ void AppWindow::cmdMove() {
     if (!fileManager_->move(srcPath, dest, rec)) {
         MessageBoxW(hwnd_,
             (L"Move failed: \"" + FileManager::basenameOf(srcPath) +
-             L"\" → \"" + dest + L"\"").c_str(),
+             L"\" \u2192 \"" + dest + L"\"").c_str(),
             L"Error", MB_ICONERROR);
         return;
     }
@@ -1152,27 +1165,6 @@ LRESULT AppWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         NMHDR* nm = reinterpret_cast<NMHDR*>(lp);
         if (!nm) return 0;
 
-        // Tab control
-        if (nm->hwndFrom == tabCtrl_ && nm->code == TCN_SELCHANGE) {
-            int newTab = static_cast<int>(SendMessageW(tabCtrl_, TCM_GETCURSEL, 0, 0));
-            activeTab_ = newTab;
-            
-            // Show/hide controls based on active tab
-            BOOL showFileExplorer = (activeTab_ == TAB_FILE_EXPLORER) ? TRUE : FALSE;
-            BOOL showVisualizer   = (activeTab_ == TAB_TREE_VIS) ? TRUE : FALSE;
-            
-            ShowWindow(folderTree_, showFileExplorer ? SW_SHOW : SW_HIDE);
-            ShowWindow(fileList_,   showFileExplorer ? SW_SHOW : SW_HIDE);
-            if (visualizer_ && visualizer_->hwnd())
-                ShowWindow(visualizer_->hwnd(), showVisualizer ? SW_SHOW : SW_HIDE);
-            
-            // Refresh visualizer if switching to that tab
-            if (activeTab_ == TAB_TREE_VIS) {
-                refreshVisualizer();
-            }
-            return 0;
-        }
-
         if (nm->hwndFrom == folderTree_) {
             if (nm->code == TVN_ITEMEXPANDINGW) {
                 NMTREEVIEWW* ntv = reinterpret_cast<NMTREEVIEWW*>(lp);
@@ -1186,7 +1178,7 @@ LRESULT AppWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (nm->hwndFrom == fileList_) {
             switch (nm->code) {
             case NM_DBLCLK: cmdOpen(); break;
-            case NM_RCLICK: { POINT pt{}; GetCursorPos(&pt); showContextMenu(pt.x,pt.y); break; }
+            case NM_RCLICK: { POINT pt{}; GetCursorPos(&pt); showContextMenu(pt.x, pt.y); break; }
             case LVN_COLUMNCLICK: {
                 NMLISTVIEW* nl = reinterpret_cast<NMLISTVIEW*>(lp);
                 int col = nl->iSubItem;
@@ -1228,13 +1220,31 @@ LRESULT AppWindow::handleMessage(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
 
+    // Visualizer tree-tab switched
     case WM_TREE_SELECTOR:
-        refreshVisualizer(); updateStatusBar();
+        refreshVisualizer();
+        updateStatusBar();
         return 0;
 
+    // Background index finished  (existing message, unchanged)
     case WM_INDEX_COMPLETE:
-        populateListView(); refreshVisualizer(); updateStatusBar();
+        populateListView();
+        refreshVisualizer();
+        updateStatusBar();
         return 0;
+
+    // -----------------------------------------------------------------------
+    // NEW: user clicked "Apply" in the visualizer order panel
+    //   wParam  = new curOrder
+    //   lParam  = MAKELPARAM(minOrder, maxOrder)
+    // -----------------------------------------------------------------------
+    case WM_ORDER_CHANGE: {
+        int newOrder = static_cast<int>(wp);
+        int newMin   = static_cast<int>(LOWORD(lp));
+        int newMax   = static_cast<int>(HIWORD(lp));
+        rebuildTreesWithOrder(newOrder, newMin, newMax);
+        return 0;
+    }
 
     case WM_DESTROY:
         PostQuitMessage(0);

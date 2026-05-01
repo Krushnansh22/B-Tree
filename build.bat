@@ -93,7 +93,7 @@ if not errorlevel 1 (
 REM --- Main C++ compile + link ---
 echo Compiling and linking ...
 g++ -std=c++17 %OPTFLAGS% -mwindows -municode %DEBUGFLAGS% ^
-    main.cpp ^
+    main1.cpp ^
     bplustree/bplustree.cpp ^
     filesystem/file_manager.cpp ^
     index/file_index.cpp ^
