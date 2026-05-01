@@ -151,6 +151,14 @@ private:
     int  sortCol_ = 0;
     bool sortAsc_ = true;
 
+    // B+ Tree order configuration
+    int treeOrderMin_ = 3;
+    int treeOrderMax_ = 7;
+    int treeOrderCur_ = 4;
+
+    // Tree order rebuild (called when visualizer Apply button is clicked)
+    void rebuildTreesWithOrder(int newOrder, int newMin, int newMax);
+
     // Folder tree item ↔ path mapping
     struct TreeItemData {
         std::wstring path;
