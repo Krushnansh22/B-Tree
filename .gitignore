@@ -1,0 +1,71 @@
+# B-Tree Project .gitignore
+# Compiled object files
+*.o
+*.obj
+*.lo
+*.dll
+*.so
+*.dylib
+*.exe
+*.out
+*.app
+
+# Build directories
+/build/
+/exes/
+
+# Visual Studio/Windows files
+*.pdb
+*.ilk
+*.idb
+*.suo
+*.user
+*.ncb
+*.sdf
+*.opensdf
+*.VC.db
+*.VC.opendb
+*.log
+*.cache
+*.db
+*.aps
+*.sln
+*.vcxproj*
+
+# MacOS files
+.DS_Store
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# SQLite database files
+*.sqlite
+*.db
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*~
+
+# Editor folders
+.vscode/
+.idea/
+
+# System files
+Thumbs.db
+
+# Ignore generated resource files
+resource.res
+
+# Ignore test output
+*.test
+*.gcda
+*.gcno
+*.gcov
+
+# Ignore notebook checkpoints
+.ipynb_checkpoints/
