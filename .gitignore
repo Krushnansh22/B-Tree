@@ -9,6 +9,7 @@
 *.exe
 *.out
 *.app
+*.db
 
 # Build directories
 /build/
