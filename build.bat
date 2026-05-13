@@ -16,7 +16,7 @@ echo === FileExplorer B+ Tree Build ===
 echo.
 
 REM --- Check for g++ ---
-where g++ >nul 2>&1
+where g++ >nul 2>&1             
 if errorlevel 1 (
     echo ERROR: g++ not found on PATH.
     echo Install MinGW-w64 and add its bin\ directory to PATH.
